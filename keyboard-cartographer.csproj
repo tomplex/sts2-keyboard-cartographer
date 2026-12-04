@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    A Slay the Spire 2 mod. Compiles against the installed game's own assemblies and commits none of them.
+      dotnet build                 compile only
+      dotnet build -t:Install      compile, then copy the mod into the game's mods folder
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>keyboard-cartographer</AssemblyName>
+    <Nullable>enable</Nullable>
+    <DebugType>none</DebugType>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <GameApp>$(HOME)/Library/Application Support/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.app/Contents</GameApp>
+    <GameData>$(GameApp)/Resources/data_sts2_macos_arm64</GameData>
+    <!-- The loader reads "mods" next to the executable and expects <id>.dll beside the manifest. -->
+    <ModDir>$(GameApp)/MacOS/mods/keyboard-cartographer</ModDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="sts2" HintPath="$(GameData)/sts2.dll" Private="false" />
+    <Reference Include="GodotSharp" HintPath="$(GameData)/GodotSharp.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(GameData)/0Harmony.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="Install" DependsOnTargets="Build">
+    <Copy SourceFiles="$(TargetPath);keyboard-cartographer.json" DestinationFolder="$(ModDir)" />
+  </Target>
+</Project>
