@@ -195,7 +195,8 @@ internal static class Tally
 	// A count sits in the parchment's margin, right-aligned against its legend glyph.
 	private const float _width = 64f;
 
-	private const float _gap = 14f;
+	// Negative: the glyph's box is wider than its art, and the count belongs midway between art and parchment edge.
+	private const float _gap = -6f;
 
 	private static readonly List<(Label Label, MapPointType Type)> _counts = new List<(Label Label, MapPointType Type)>();
 
