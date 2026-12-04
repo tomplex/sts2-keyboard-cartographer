@@ -6,7 +6,7 @@ The game lets you draw on the map, but in keyboard-only mode that means steering
 
 ## What it does
 
-**Route drawing that snaps to nodes.** In draw mode the quill starts on your current node.
+**Route drawing that snaps to nodes.** In draw mode the quill starts on your current node, or at the end of the route you've already inked from it.
 
 | Key | What happens |
 |---|---|
@@ -18,9 +18,23 @@ The game lets you draw on the map, but in keyboard-only mode that means steering
 
 The map scrolls to follow the quill. The ink is the game's own, so it saves with the run and the eraser and clear buttons work on it like any other drawing.
 
-**A direct key for draw mode.** The game's peek key toggles draw mode while the map is open. The game's own way in (drawing tools hotkey, then select on Draw) still works and gets you the same snapping quill.
+**A tally of the route.** While you draw, the bottom of the screen counts what the route passes through - elites, rest sites, merchants, treasure, unknowns and enemies.
 
-**Scrolling while a node type is highlighted.** With a legend item focused, up and down move between legend items, which leaves no way to scroll. Shift with up/down scrolls the map and keeps the highlight where it is.
+**The map follows your plan.** When it's time to pick the next room, the one your ink leads to is already focused, so following the route is one press. The mod reads the route back from the ink itself, so it survives closing the map and reloading the run, and erasing the map clears the plan too.
+
+**Highlighting a node type that stays put.** The number keys 1-6 toggle a highlight for each node type, in the legend's order. It stays on while you scroll or draw, until you press the same key again or close the map.
+
+**Keys for the map's buttons.** While the map is open:
+
+| Key | What happens |
+|---|---|
+| peek | toggle draw mode |
+| discard pile | clear your drawings |
+| end turn | copy a screenshot of the map |
+
+These borrow game actions the map has no use for, so they follow whatever you've bound those to. The game's own way into draw mode (drawing tools hotkey, then select on Draw) still works and gets you the same snapping quill.
+
+**Scrolling while a legend item is focused.** With a legend item focused, up and down move between legend items, which leaves no way to scroll. Shift with up/down scrolls the map and keeps the focus where it is.
 
 ## Install
 

@@ -5,6 +5,7 @@ using System.Reflection;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.ControllerInput;
+using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
@@ -13,14 +14,93 @@ using MegaCrit.Sts2.Core.Runs;
 namespace KeyboardCartographer;
 
 /// <summary>
-/// The route being inked: the nodes walked so far, and the stroke that joined each to the one before it.
-/// One keyboard drawing cursor exists at a time, so one route does.
+/// The ink is the route. A stroke this mod draws runs from one node's centre to the next, so which steps are
+/// planned is read back from the player's own lines: nothing is stored beside them, and a route survives leaving
+/// draw mode, closing the map and reloading the run exactly as far as its ink does.
+/// </summary>
+internal static class Ink
+{
+	// The game keeps a line's points at half the drawing layer's scale, and rounds them through a save.
+	private const float _pointScale = 0.5f;
+
+	private const float _matchDistance = 4f;
+
+	public static readonly AccessTools.FieldRef<NMapScreen, RunState> RunStateOf = AccessTools.FieldRefAccess<NMapScreen, RunState>("_runState");
+
+	public static readonly AccessTools.FieldRef<NMapScreen, Dictionary<MapCoord, NMapPoint>> NodesOf = AccessTools.FieldRefAccess<NMapScreen, Dictionary<MapCoord, NMapPoint>>("_mapPointDictionary");
+
+	/// <summary>Where a route starts: the room the run is in, or the act's first point before any room.</summary>
+	public static MapPoint Origin(NMapScreen screen)
+	{
+		RunState runState = RunStateOf(screen);
+		return runState.CurrentMapPoint ?? runState.Map.StartingMapPoint;
+	}
+
+	public static Vector2 GlobalCentre(NMapScreen screen, MapPoint point)
+	{
+		NMapPoint node = NodesOf(screen)[point.coord];
+		return node.GetGlobalTransform() * node.PivotOffset;
+	}
+
+	public static Line2D Draw(NMapScreen screen, MapPoint from, MapPoint to)
+	{
+		NMapDrawings drawings = screen.Drawings;
+		drawings.BeginLineLocal(DrawingPosition(screen, from), null);
+		Line2D stroke = LocalState(drawings).Field("currentlyDrawingLine").GetValue<Line2D>();
+		drawings.UpdateCurrentLinePositionLocal(DrawingPosition(screen, to));
+		drawings.StopLineLocal();
+		return stroke;
+	}
+
+	/// <summary>The stroke from one node to another, if the player's ink holds one.</summary>
+	public static Line2D? Find(NMapScreen screen, MapPoint from, MapPoint to)
+	{
+		Vector2 start = DrawingPosition(screen, from) * _pointScale;
+		Vector2 end = DrawingPosition(screen, to) * _pointScale;
+		SubViewport viewport = LocalState(screen.Drawings).Field("drawViewport").GetValue<SubViewport>();
+		return viewport.GetChildren().OfType<Line2D>().LastOrDefault((Line2D line) => !line.IsQueuedForDeletion() && line.GetPointCount() >= 2 && line.GetPointPosition(0).DistanceTo(start) < _matchDistance && line.GetPointPosition(line.GetPointCount() - 1).DistanceTo(end) < _matchDistance);
+	}
+
+	/// <summary>The inked step onward from a node, leftmost first where the ink forks.</summary>
+	public static (MapPoint Point, Line2D Stroke)? Next(NMapScreen screen, MapPoint from)
+	{
+		foreach (MapPoint child in from.Children.OrderBy((MapPoint p) => p.coord.col))
+		{
+			Line2D? stroke = Find(screen, from, child);
+			if (stroke != null)
+			{
+				return (child, stroke);
+			}
+		}
+		return null;
+	}
+
+	private static Vector2 DrawingPosition(NMapScreen screen, MapPoint point)
+	{
+		return screen.Drawings.GetGlobalTransform().AffineInverse() * GlobalCentre(screen, point);
+	}
+
+	private static Traverse LocalState(NMapDrawings drawings)
+	{
+		return Traverse.Create(drawings).Method("GetDrawingStateForPlayer", RunManager.Instance.NetService.NetId);
+	}
+}
+
+/// <summary>
+/// The route under the quill while draw mode is up: the nodes walked from the origin, and the stroke that joined
+/// each to the one before it. One keyboard drawing cursor exists at a time, so one route does.
 /// </summary>
 internal static class Route
 {
-	private static readonly AccessTools.FieldRef<NMapScreen, RunState> _runState = AccessTools.FieldRefAccess<NMapScreen, RunState>("_runState");
-
-	private static readonly AccessTools.FieldRef<NMapScreen, Dictionary<MapCoord, NMapPoint>> _nodes = AccessTools.FieldRefAccess<NMapScreen, Dictionary<MapCoord, NMapPoint>>("_mapPointDictionary");
+	private static readonly (MapPointType Type, string LocKey)[] _tallied =
+	{
+		(MapPointType.Elite, "LEGEND_ELITE"),
+		(MapPointType.RestSite, "LEGEND_REST"),
+		(MapPointType.Shop, "LEGEND_MERCHANT"),
+		(MapPointType.Treasure, "LEGEND_TREASURE"),
+		(MapPointType.Unknown, "LEGEND_UNKNOWN"),
+		(MapPointType.Monster, "LEGEND_ENEMY")
+	};
 
 	private static readonly AccessTools.FieldRef<NMapScreen, Vector2> _targetDragPos = AccessTools.FieldRefAccess<NMapScreen, Vector2>("_targetDragPos");
 
@@ -30,16 +110,24 @@ internal static class Route
 
 	private static readonly List<Line2D> _strokes = new List<Line2D>();
 
+	private static Label? _tally;
+
 	/// <summary>The node the cursor sits on, and the end of the ink.</summary>
 	private static MapPoint Head => _steps[^1];
 
-	public static void Start(NMapScreen screen)
+	/// <summary>Picks the route up from the ink already on the map, so the quill starts where the plan ends.</summary>
+	public static void Start(NMapScreen screen, Node drawMode)
 	{
-		RunState runState = _runState(screen);
 		_steps.Clear();
 		_strokes.Clear();
-		_steps.Add(runState.CurrentMapPoint ?? runState.Map.StartingMapPoint);
-		ScrollToHead(screen);
+		_steps.Add(Ink.Origin(screen));
+		while (Ink.Next(screen, Head) is var (point, stroke))
+		{
+			_strokes.Add(stroke);
+			_steps.Add(point);
+		}
+		ShowTally(screen, drawMode);
+		Changed(screen);
 	}
 
 	public static void Tick(NMapScreen screen, Control cursor)
@@ -68,17 +156,17 @@ internal static class Route
 		if (Input.IsActionJustPressed(MegaInput.down) && _strokes.Count > 0)
 		{
 			StepBack();
-			ScrollToHead(screen);
+			Changed(screen);
 		}
 		// Every frame, because the map is still easing toward its scroll position under the cursor.
-		cursor.GlobalPosition = GlobalCentre(screen, Head);
+		cursor.GlobalPosition = Ink.GlobalCentre(screen, Head);
 	}
 
 	private static void Advance(NMapScreen screen, MapPoint next)
 	{
-		_strokes.Add(Ink(screen, Head, next));
+		_strokes.Add(Ink.Draw(screen, Head, next));
 		_steps.Add(next);
-		ScrollToHead(screen);
+		Changed(screen);
 	}
 
 	private static void StepBack()
@@ -89,29 +177,31 @@ internal static class Route
 		_steps.RemoveAt(_steps.Count - 1);
 	}
 
-	private static void ScrollToHead(NMapScreen screen)
+	private static void Changed(NMapScreen screen)
 	{
 		float y = (float)_getRowScrollPos.Invoke(screen, new object[1] { Head.coord.row })!;
 		_targetDragPos(screen) = new Vector2(0f, y);
+		// The origin is the room the run is already in, so it is not part of what the route adds.
+		_tally!.Text = string.Join("     ", _tallied.Select(((MapPointType Type, string LocKey) t) => $"{new LocString("map", t.LocKey + ".title").GetFormattedText()} {_steps.Skip(1).Count((MapPoint p) => p.PointType == t.Type)}"));
 	}
 
-	private static Vector2 GlobalCentre(NMapScreen screen, MapPoint point)
+	private static void ShowTally(NMapScreen screen, Node drawMode)
 	{
-		NMapPoint node = _nodes(screen)[point.coord];
-		return node.GetGlobalTransform() * node.PivotOffset;
-	}
-
-	private static Line2D Ink(NMapScreen screen, MapPoint from, MapPoint to)
-	{
-		NMapDrawings drawings = screen.Drawings;
-		Transform2D toDrawings = drawings.GetGlobalTransform().AffineInverse();
-		Vector2 a = toDrawings * GlobalCentre(screen, from);
-		Vector2 b = toDrawings * GlobalCentre(screen, to);
-		drawings.BeginLineLocal(a, null);
-		Line2D stroke = Traverse.Create(drawings).Method("GetDrawingStateForPlayer", RunManager.Instance.NetService.NetId).Field("currentlyDrawingLine").GetValue<Line2D>();
-		drawings.UpdateCurrentLinePositionLocal(b);
-		drawings.StopLineLocal();
-		return stroke;
+		Label tally = new Label
+		{
+			MouseFilter = Control.MouseFilterEnum.Ignore,
+			HorizontalAlignment = HorizontalAlignment.Center,
+			GrowHorizontal = Control.GrowDirection.Both
+		};
+		tally.AddThemeFontSizeOverride("font_size", 28);
+		tally.AddThemeConstantOverride("outline_size", 10);
+		tally.AddThemeColorOverride("font_outline_color", Colors.Black);
+		// On the screen, not the draw-mode node, whose own size is not the screen's; it leaves with draw mode.
+		screen.AddChild(tally);
+		tally.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.CenterBottom);
+		tally.Position -= new Vector2(0f, 110f);
+		drawMode.TreeExiting += tally.QueueFree;
+		_tally = tally;
 	}
 }
 
@@ -122,7 +212,7 @@ internal static class StartRouteWithDrawMode
 	{
 		if (__instance.DrawingMode == DrawingMode.Drawing)
 		{
-			Route.Start(NMapScreen.Instance!);
+			Route.Start(NMapScreen.Instance!, __instance);
 		}
 	}
 }
@@ -147,6 +237,86 @@ internal static class SnapCursorToNodes
 		}
 		Route.Tick(screen, _cursor(__instance));
 		return false;
+	}
+}
+
+[HarmonyPatch(typeof(NMapScreen), "DefaultFocusedControl", MethodType.Getter)]
+internal static class FocusTheInkedStep
+{
+	/// <summary>
+	/// The game opens the map with the first room it can travel to focused. Where the ink leads onward from the
+	/// current room to one of those rooms, that one is focused instead, so following the plan is one press.
+	/// </summary>
+	private static void Postfix(NMapScreen __instance, ref Control __result)
+	{
+		if (__result is NMapPoint && Ink.Next(__instance, Ink.Origin(__instance)) is var (point, _))
+		{
+			NMapPoint node = Ink.NodesOf(__instance)[point.coord];
+			if (node.IsEnabled)
+			{
+				__result = node;
+			}
+		}
+	}
+}
+
+/// <summary>
+/// A node type highlighted from the number keys, in the legend's own order, and kept until the same key or the
+/// map closing clears it. The legend's highlight lasts only while a legend item holds the focus, which draw mode
+/// and scrolling both take away.
+/// </summary>
+[HarmonyPatch]
+internal static class StickyHighlight
+{
+	private static readonly StringName[] _keys = { MegaInput.selectCard1, MegaInput.selectCard2, MegaInput.selectCard3, MegaInput.selectCard4, MegaInput.selectCard5, MegaInput.selectCard6 };
+
+	private static readonly AccessTools.FieldRef<NMapScreen, Control> _legendItems = AccessTools.FieldRefAccess<NMapScreen, Control>("_legendItems");
+
+	private static readonly AccessTools.FieldRef<NMapLegendItem, MapPointType> _pointType = AccessTools.FieldRefAccess<NMapLegendItem, MapPointType>("_pointType");
+
+	private static MapPointType _held = MapPointType.Unassigned;
+
+	[HarmonyPrefix]
+	[HarmonyPatch(typeof(NMapScreen), "_Input")]
+	private static void Toggle(NMapScreen __instance, InputEvent inputEvent)
+	{
+		if (!__instance.IsOpen || !__instance.IsVisibleInTree())
+		{
+			return;
+		}
+		List<NMapLegendItem> legend = _legendItems(__instance).GetChildren().OfType<NMapLegendItem>().ToList();
+		for (int i = 0; i < _keys.Length && i < legend.Count; i++)
+		{
+			if (inputEvent.IsActionPressed(_keys[i]))
+			{
+				MapPointType type = _pointType(legend[i]);
+				_held = (_held == type) ? MapPointType.Unassigned : type;
+				__instance.HighlightPointType(_held);
+				__instance.GetViewport().SetInputAsHandled();
+			}
+		}
+	}
+
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(NMapLegendItem), "OnUnfocus")]
+	private static void KeepAfterLegend()
+	{
+		// Leaving a legend item clears every highlight, the held one included.
+		if (_held != MapPointType.Unassigned)
+		{
+			NMapScreen.Instance!.HighlightPointType(_held);
+		}
+	}
+
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(NMapScreen), "Close")]
+	private static void Release(NMapScreen __instance)
+	{
+		if (_held != MapPointType.Unassigned)
+		{
+			_held = MapPointType.Unassigned;
+			__instance.HighlightPointType(_held);
+		}
 	}
 }
 
@@ -177,34 +347,57 @@ internal static class ScrollUnderLegend
 	}
 }
 
+/// <summary>
+/// Keys for what the map screen only offers as buttons, bound while the map is open. A binding pushed here
+/// outranks whatever the same action does elsewhere, so each borrows an action the map has no use for.
+/// </summary>
 [HarmonyPatch(typeof(NMapScreen))]
-internal static class DrawModeHotkey
+internal static class MapHotkeys
 {
 	private static readonly MethodInfo _onMapDrawingButtonPressed = AccessTools.Method(typeof(NMapScreen), "OnMapDrawingButtonPressed");
 
-	// One delegate instance, because the hotkey manager removes a binding by owner and action.
-	private static readonly Action _toggle = Toggle;
+	private static readonly MethodInfo _onClearMapDrawingButtonPressed = AccessTools.Method(typeof(NMapScreen), "OnClearMapDrawingButtonPressed");
+
+	private static readonly MethodInfo _shareButtonOnRelease = AccessTools.Method(typeof(NMapShareButton), "OnRelease");
+
+	private static readonly AccessTools.FieldRef<NMapScreen, NMapShareButton> _shareButton = AccessTools.FieldRefAccess<NMapScreen, NMapShareButton>("_shareButton");
+
+	// One delegate instance each, because the hotkey manager removes a binding by owner and action.
+	private static readonly (StringName Hotkey, Action Action)[] _bindings =
+	{
+		(MegaInput.peek, () => _onMapDrawingButtonPressed.Invoke(NMapScreen.Instance, new object?[1])),
+		(MegaInput.viewDiscardPile, () => _onClearMapDrawingButtonPressed.Invoke(NMapScreen.Instance, new object?[1])),
+		(MegaInput.endTurn, () => _shareButtonOnRelease.Invoke(_shareButton(NMapScreen.Instance!), null))
+	};
+
+	private static readonly (StringName Hotkey, Action Action)[] _guarded = _bindings.Select(((StringName Hotkey, Action Action) b) => (b.Hotkey, (Action)(() => IfKeyboard(b.Action)))).ToArray();
 
 	[HarmonyPostfix]
 	[HarmonyPatch("Open")]
 	private static void Bind(NMapScreen __instance)
 	{
-		NHotkeyManager.Instance!.PushHotkeyPressedBinding(MegaInput.peek, __instance, _toggle, 0L);
+		foreach ((StringName hotkey, Action action) in _guarded)
+		{
+			NHotkeyManager.Instance!.PushHotkeyPressedBinding(hotkey, __instance, action, 0L);
+		}
 	}
 
 	[HarmonyPostfix]
 	[HarmonyPatch("Close")]
 	private static void Unbind(NMapScreen __instance)
 	{
-		NHotkeyManager.Instance!.RemoveHotkeyPressedBinding(MegaInput.peek, __instance, _toggle);
+		foreach ((StringName hotkey, Action action) in _guarded)
+		{
+			NHotkeyManager.Instance!.RemoveHotkeyPressedBinding(hotkey, __instance, action);
+		}
 	}
 
-	private static void Toggle()
+	private static void IfKeyboard(Action action)
 	{
-		// Under the mouse the handler would start the game's click-to-draw mode, which has its own button.
+		// Under the mouse every one of these already has a button, and its keys mean other things.
 		if (NControllerManager.Instance!.IsUsingDirectionalNavigation)
 		{
-			_onMapDrawingButtonPressed.Invoke(NMapScreen.Instance, new object?[1]);
+			action();
 		}
 	}
 }

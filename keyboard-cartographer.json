@@ -1,7 +1,7 @@
 {
   "id": "keyboard-cartographer",
   "name": "Keyboard Cartographer",
-  "description": "Keyboard map drawing snaps to nodes: up inks a step to the node straight ahead, left/right swap that step for its neighbour, down undoes it. Hold Shift to draw freehand. The peek key toggles draw mode from the map. With a legend item focused, Shift with up/down scrolls the map.",
+  "description": "Keyboard map tools. Draw mode snaps to nodes: up inks a step straight ahead, left/right swap it for its neighbour, down undoes it, Shift draws freehand. A tally counts what the route passes through, and the next inked room is focused when you travel. Number keys 1-6 hold a node type highlight. Peek toggles draw mode, discard pile clears drawings, end turn copies a map screenshot. With a legend item focused, Shift with up/down scrolls the map.",
   "version": "0.1.0",
   "has_pck": false,
   "has_dll": true,
