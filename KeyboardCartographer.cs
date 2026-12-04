@@ -60,6 +60,19 @@ internal static class Ink
 		return viewport.GetChildren().OfType<Line2D>().LastOrDefault((Line2D line) => !line.IsQueuedForDeletion() && line.GetPointCount() >= 2 && line.GetPointPosition(0).DistanceTo(start) < _matchDistance && line.GetPointPosition(line.GetPointCount() - 1).DistanceTo(end) < _matchDistance);
 	}
 
+	/// <summary>The inked steps from the origin onward, in order.</summary>
+	public static List<(MapPoint Point, Line2D Stroke)> Route(NMapScreen screen)
+	{
+		List<(MapPoint Point, Line2D Stroke)> route = new List<(MapPoint Point, Line2D Stroke)>();
+		MapPoint head = Origin(screen);
+		while (Next(screen, head) is var (point, stroke))
+		{
+			route.Add((point, stroke));
+			head = point;
+		}
+		return route;
+	}
+
 	/// <summary>The inked step onward from a node, leftmost first where the ink forks.</summary>
 	public static (MapPoint Point, Line2D Stroke)? Next(NMapScreen screen, MapPoint from)
 	{
@@ -91,9 +104,6 @@ internal static class Ink
 /// </summary>
 internal static class Route
 {
-	// A count sits in the parchment's margin, right-aligned against its legend glyph.
-	private static readonly Vector2 _countBox = new Vector2(64f, 12f);
-
 	private static readonly AccessTools.FieldRef<NMapScreen, Vector2> _targetDragPos = AccessTools.FieldRefAccess<NMapScreen, Vector2>("_targetDragPos");
 
 	private static readonly MethodInfo _getRowScrollPos = AccessTools.Method(typeof(NMapScreen), "GetRowScrollPos");
@@ -102,23 +112,20 @@ internal static class Route
 
 	private static readonly List<Line2D> _strokes = new List<Line2D>();
 
-	private static readonly List<(Label Label, MapPointType Type)> _tally = new List<(Label Label, MapPointType Type)>();
-
 	/// <summary>The node the cursor sits on, and the end of the ink.</summary>
 	private static MapPoint Head => _steps[^1];
 
 	/// <summary>Picks the route up from the ink already on the map, so the quill starts where the plan ends.</summary>
-	public static void Start(NMapScreen screen, Node drawMode)
+	public static void Start(NMapScreen screen)
 	{
 		_steps.Clear();
 		_strokes.Clear();
 		_steps.Add(Ink.Origin(screen));
-		while (Ink.Next(screen, Head) is var (point, stroke))
+		foreach ((MapPoint point, Line2D stroke) in Ink.Route(screen))
 		{
 			_strokes.Add(stroke);
 			_steps.Add(point);
 		}
-		ShowTally(screen, drawMode);
 		Changed(screen);
 	}
 
@@ -173,17 +180,62 @@ internal static class Route
 	{
 		float y = (float)_getRowScrollPos.Invoke(screen, new object[1] { Head.coord.row })!;
 		_targetDragPos(screen) = new Vector2(0f, y);
-		// The origin is the room the run is already in, so it is not part of what the route adds.
-		foreach ((Label label, MapPointType type) in _tally)
+		// The quill's own route, not the ink's first reading of it, which can differ where older ink forks.
+		Tally.Show(screen, _steps.Skip(1));
+	}
+}
+
+/// <summary>
+/// A count beside each legend glyph of how many nodes of that type the route passes through, shown whenever the
+/// map holds a route. The room the run is already in is not counted: the route is what lies ahead.
+/// </summary>
+[HarmonyPatch(typeof(NMapScreen))]
+internal static class Tally
+{
+	// A count sits in the parchment's margin, right-aligned against its legend glyph.
+	private const float _width = 64f;
+
+	private const float _gap = 14f;
+
+	private static readonly List<(Label Label, MapPointType Type)> _counts = new List<(Label Label, MapPointType Type)>();
+
+	public static void Show(NMapScreen screen, IEnumerable<MapPoint> route)
+	{
+		List<MapPoint> steps = route.ToList();
+		foreach ((Label label, MapPointType type) in Counts(screen))
 		{
-			label.Text = _steps.Skip(1).Count((MapPoint p) => p.PointType == type).ToString();
+			label.Visible = steps.Count > 0;
+			label.Text = steps.Count((MapPoint p) => p.PointType == type).ToString();
 		}
 	}
 
-	/// <summary>One count beside each legend glyph, for as long as draw mode is up.</summary>
-	private static void ShowTally(NMapScreen screen, Node drawMode)
+	[HarmonyPostfix]
+	[HarmonyPatch("Open")]
+	private static void OnOpen(NMapScreen __instance)
 	{
-		_tally.Clear();
+		ReadFromInk(__instance);
+	}
+
+	[HarmonyPostfix]
+	[HarmonyPatch("OnClearMapDrawingButtonPressed")]
+	private static void OnClear(NMapScreen __instance)
+	{
+		ReadFromInk(__instance);
+	}
+
+	private static void ReadFromInk(NMapScreen screen)
+	{
+		Show(screen, Ink.Route(screen).Select(((MapPoint Point, Line2D Stroke) step) => step.Point));
+	}
+
+	/// <summary>The count labels, made once for a map screen's legend and kept with it.</summary>
+	private static List<(Label Label, MapPointType Type)> Counts(NMapScreen screen)
+	{
+		if (_counts.Count > 0 && GodotObject.IsInstanceValid(_counts[0].Label) && screen.IsAncestorOf(_counts[0].Label))
+		{
+			return _counts;
+		}
+		_counts.Clear();
 		foreach ((NMapLegendItem item, MapPointType type) in Legend.Items(screen))
 		{
 			Label name = item.GetNode<Label>("MegaLabel");
@@ -193,13 +245,15 @@ internal static class Route
 			count.MouseFilter = Control.MouseFilterEnum.Ignore;
 			count.CustomMinimumSize = Vector2.Zero;
 			count.HorizontalAlignment = HorizontalAlignment.Right;
+			// A digit before the box is sized: a label is never narrower than its text, and the copy's is the name.
+			count.Text = "0";
 			item.AddChild(count);
 			count.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
-			count.Size = new Vector2(_countBox.X, name.Size.Y);
-			count.Position = new Vector2(icon.Position.X - _countBox.X - _countBox.Y, name.Position.Y);
-			drawMode.TreeExiting += count.QueueFree;
-			_tally.Add((count, type));
+			count.Size = new Vector2(_width, name.Size.Y);
+			count.Position = new Vector2(icon.Position.X - _width - _gap, name.Position.Y);
+			_counts.Add((count, type));
 		}
+		return _counts;
 	}
 }
 
@@ -223,7 +277,7 @@ internal static class StartRouteWithDrawMode
 	{
 		if (__instance.DrawingMode == DrawingMode.Drawing)
 		{
-			Route.Start(NMapScreen.Instance!, __instance);
+			Route.Start(NMapScreen.Instance!);
 		}
 	}
 }

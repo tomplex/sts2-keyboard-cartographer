@@ -18,7 +18,7 @@ The game lets you draw on the map, but in keyboard-only mode that means steering
 
 The map scrolls to follow the quill. The ink is the game's own, so it saves with the run and the eraser and clear buttons work on it like any other drawing.
 
-**A tally of the route.** While you draw, a count beside each glyph in the legend shows how many of that node type the route passes through.
+**A tally of the route.** Whenever the map holds a route, a count beside each glyph in the legend shows how many of that node type still lie ahead on it.
 
 **The map follows your plan.** When it's time to pick the next room, the one your ink leads to is already focused, so following the route is one press. The mod reads the route back from the ink itself, so it survives closing the map and reloading the run, and erasing the map clears the plan too.
 
