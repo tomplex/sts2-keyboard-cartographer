@@ -5,7 +5,6 @@ using System.Reflection;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.ControllerInput;
-using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
@@ -92,15 +91,8 @@ internal static class Ink
 /// </summary>
 internal static class Route
 {
-	private static readonly (MapPointType Type, string LocKey)[] _tallied =
-	{
-		(MapPointType.Elite, "LEGEND_ELITE"),
-		(MapPointType.RestSite, "LEGEND_REST"),
-		(MapPointType.Shop, "LEGEND_MERCHANT"),
-		(MapPointType.Treasure, "LEGEND_TREASURE"),
-		(MapPointType.Unknown, "LEGEND_UNKNOWN"),
-		(MapPointType.Monster, "LEGEND_ENEMY")
-	};
+	// A count sits in the parchment's margin, right-aligned against its legend glyph.
+	private static readonly Vector2 _countBox = new Vector2(64f, 12f);
 
 	private static readonly AccessTools.FieldRef<NMapScreen, Vector2> _targetDragPos = AccessTools.FieldRefAccess<NMapScreen, Vector2>("_targetDragPos");
 
@@ -110,7 +102,7 @@ internal static class Route
 
 	private static readonly List<Line2D> _strokes = new List<Line2D>();
 
-	private static Label? _tally;
+	private static readonly List<(Label Label, MapPointType Type)> _tally = new List<(Label Label, MapPointType Type)>();
 
 	/// <summary>The node the cursor sits on, and the end of the ink.</summary>
 	private static MapPoint Head => _steps[^1];
@@ -182,26 +174,45 @@ internal static class Route
 		float y = (float)_getRowScrollPos.Invoke(screen, new object[1] { Head.coord.row })!;
 		_targetDragPos(screen) = new Vector2(0f, y);
 		// The origin is the room the run is already in, so it is not part of what the route adds.
-		_tally!.Text = string.Join("     ", _tallied.Select(((MapPointType Type, string LocKey) t) => $"{new LocString("map", t.LocKey + ".title").GetFormattedText()} {_steps.Skip(1).Count((MapPoint p) => p.PointType == t.Type)}"));
+		foreach ((Label label, MapPointType type) in _tally)
+		{
+			label.Text = _steps.Skip(1).Count((MapPoint p) => p.PointType == type).ToString();
+		}
 	}
 
+	/// <summary>One count beside each legend glyph, for as long as draw mode is up.</summary>
 	private static void ShowTally(NMapScreen screen, Node drawMode)
 	{
-		Label tally = new Label
+		_tally.Clear();
+		foreach ((NMapLegendItem item, MapPointType type) in Legend.Items(screen))
 		{
-			MouseFilter = Control.MouseFilterEnum.Ignore,
-			HorizontalAlignment = HorizontalAlignment.Center,
-			GrowHorizontal = Control.GrowDirection.Both
-		};
-		tally.AddThemeFontSizeOverride("font_size", 28);
-		tally.AddThemeConstantOverride("outline_size", 10);
-		tally.AddThemeColorOverride("font_outline_color", Colors.Black);
-		// On the screen, not the draw-mode node, whose own size is not the screen's; it leaves with draw mode.
-		screen.AddChild(tally);
-		tally.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.CenterBottom);
-		tally.Position -= new Vector2(0f, 110f);
-		drawMode.TreeExiting += tally.QueueFree;
-		_tally = tally;
+			Label name = item.GetNode<Label>("MegaLabel");
+			Control icon = item.GetNode<Control>("Icon");
+			// A copy of the item's own label, so the count wears the legend's font, colour and shadow.
+			Label count = (Label)name.Duplicate();
+			count.MouseFilter = Control.MouseFilterEnum.Ignore;
+			count.CustomMinimumSize = Vector2.Zero;
+			count.HorizontalAlignment = HorizontalAlignment.Right;
+			item.AddChild(count);
+			count.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
+			count.Size = new Vector2(_countBox.X, name.Size.Y);
+			count.Position = new Vector2(icon.Position.X - _countBox.X - _countBox.Y, name.Position.Y);
+			drawMode.TreeExiting += count.QueueFree;
+			_tally.Add((count, type));
+		}
+	}
+}
+
+internal static class Legend
+{
+	private static readonly AccessTools.FieldRef<NMapScreen, Control> _legendItems = AccessTools.FieldRefAccess<NMapScreen, Control>("_legendItems");
+
+	private static readonly AccessTools.FieldRef<NMapLegendItem, MapPointType> _pointType = AccessTools.FieldRefAccess<NMapLegendItem, MapPointType>("_pointType");
+
+	/// <summary>The legend's rows, top to bottom, each with the node type it stands for.</summary>
+	public static List<(NMapLegendItem Item, MapPointType Type)> Items(NMapScreen screen)
+	{
+		return _legendItems(screen).GetChildren().OfType<NMapLegendItem>().Select((NMapLegendItem item) => (item, _pointType(item))).ToList();
 	}
 }
 
@@ -270,11 +281,26 @@ internal static class StickyHighlight
 {
 	private static readonly StringName[] _keys = { MegaInput.selectCard1, MegaInput.selectCard2, MegaInput.selectCard3, MegaInput.selectCard4, MegaInput.selectCard5, MegaInput.selectCard6 };
 
-	private static readonly AccessTools.FieldRef<NMapScreen, Control> _legendItems = AccessTools.FieldRefAccess<NMapScreen, Control>("_legendItems");
-
-	private static readonly AccessTools.FieldRef<NMapLegendItem, MapPointType> _pointType = AccessTools.FieldRefAccess<NMapLegendItem, MapPointType>("_pointType");
+	private static readonly AccessTools.FieldRef<NMapLegendItem, Tween?> _scaleDownTween = AccessTools.FieldRefAccess<NMapLegendItem, Tween?>("_scaleDownTween");
 
 	private static MapPointType _held = MapPointType.Unassigned;
+
+	/// <summary>
+	/// Lights the held type's nodes and enlarges its legend glyph, as focusing that legend item does. A glyph under
+	/// the focus is the game's to size.
+	/// </summary>
+	private static void Show(NMapScreen screen)
+	{
+		screen.HighlightPointType(_held);
+		foreach ((NMapLegendItem item, MapPointType type) in Legend.Items(screen))
+		{
+			if (type == _held || !item.HasFocus())
+			{
+				_scaleDownTween(item)?.Kill();
+				item.GetNode<Control>("Icon").Scale = (type == _held) ? AccessTools.StaticFieldRefAccess<NMapLegendItem, Vector2>("_hoverScale") : Vector2.One;
+			}
+		}
+	}
 
 	[HarmonyPrefix]
 	[HarmonyPatch(typeof(NMapScreen), "_Input")]
@@ -284,14 +310,14 @@ internal static class StickyHighlight
 		{
 			return;
 		}
-		List<NMapLegendItem> legend = _legendItems(__instance).GetChildren().OfType<NMapLegendItem>().ToList();
+		List<(NMapLegendItem Item, MapPointType Type)> legend = Legend.Items(__instance);
 		for (int i = 0; i < _keys.Length && i < legend.Count; i++)
 		{
 			if (inputEvent.IsActionPressed(_keys[i]))
 			{
-				MapPointType type = _pointType(legend[i]);
+				MapPointType type = legend[i].Type;
 				_held = (_held == type) ? MapPointType.Unassigned : type;
-				__instance.HighlightPointType(_held);
+				Show(__instance);
 				__instance.GetViewport().SetInputAsHandled();
 			}
 		}
@@ -301,10 +327,10 @@ internal static class StickyHighlight
 	[HarmonyPatch(typeof(NMapLegendItem), "OnUnfocus")]
 	private static void KeepAfterLegend()
 	{
-		// Leaving a legend item clears every highlight, the held one included.
+		// Leaving a legend item clears every highlight and shrinks its glyph, the held one included.
 		if (_held != MapPointType.Unassigned)
 		{
-			NMapScreen.Instance!.HighlightPointType(_held);
+			Show(NMapScreen.Instance!);
 		}
 	}
 
@@ -315,7 +341,7 @@ internal static class StickyHighlight
 		if (_held != MapPointType.Unassigned)
 		{
 			_held = MapPointType.Unassigned;
-			__instance.HighlightPointType(_held);
+			Show(__instance);
 		}
 	}
 }
