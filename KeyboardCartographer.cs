@@ -401,6 +401,81 @@ internal static class StickyHighlight
 	}
 }
 
+/// <summary>
+/// The way ahead through the most nodes of the highlighted type, lit under the map's path dots for as long as the
+/// highlight lasts, whether the legend or a number key holds it.
+/// </summary>
+[HarmonyPatch(typeof(NMapScreen), "HighlightPointType")]
+internal static class RichestRoute
+{
+	private const float _width = 14f;
+
+	private static readonly AccessTools.FieldRef<NMapScreen, Control> _pathsContainer = AccessTools.FieldRefAccess<NMapScreen, Control>("_pathsContainer");
+
+	private static readonly List<Line2D> _bands = new List<Line2D>();
+
+	private static void Postfix(NMapScreen __instance, MapPointType pointType)
+	{
+		// The game frees everything under the paths container when it lays out a new map.
+		foreach (Line2D band in _bands.Where(GodotObject.IsInstanceValid))
+		{
+			band.QueueFree();
+		}
+		_bands.Clear();
+		if (pointType == MapPointType.Unassigned)
+		{
+			return;
+		}
+		Control paths = _pathsContainer(__instance);
+		Transform2D toPaths = paths.GetGlobalTransform().AffineInverse();
+		foreach ((MapPoint from, MapPoint to) in Steps(Ink.Origin(__instance), pointType))
+		{
+			// White, as the game lights the nodes themselves.
+			Line2D band = new Line2D { Width = _width, DefaultColor = Colors.White, Antialiased = true };
+			band.AddPoint(toPaths * Ink.GlobalCentre(__instance, from));
+			band.AddPoint(toPaths * Ink.GlobalCentre(__instance, to));
+			paths.AddChild(band);
+			paths.MoveChild(band, 0);
+			_bands.Add(band);
+		}
+	}
+
+	/// <summary>
+	/// Every step that lies on some route with the most nodes of a type, so that where routes tie, either way at a
+	/// lit fork still reaches the most. Steps past a route's last such node are left out: from there any way will do.
+	/// </summary>
+	public static List<(MapPoint From, MapPoint To)> Steps(MapPoint origin, MapPointType type)
+	{
+		Dictionary<MapPoint, int> most = new Dictionary<MapPoint, int>();
+		// The most nodes of the type from a point onward, the point itself included.
+		int Most(MapPoint point)
+		{
+			if (!most.TryGetValue(point, out int count))
+			{
+				count = (point.PointType == type ? 1 : 0) + point.Children.Select(Most).DefaultIfEmpty().Max();
+				most[point] = count;
+			}
+			return count;
+		}
+		List<(MapPoint From, MapPoint To)> steps = new List<(MapPoint From, MapPoint To)>();
+		HashSet<MapPoint> reached = new HashSet<MapPoint> { origin };
+		Queue<MapPoint> open = new Queue<MapPoint>(reached);
+		while (open.TryDequeue(out MapPoint? from))
+		{
+			int best = from.Children.Select(Most).DefaultIfEmpty().Max();
+			foreach (MapPoint to in from.Children.Where((MapPoint p) => best > 0 && Most(p) == best))
+			{
+				steps.Add((from, to));
+				if (reached.Add(to))
+				{
+					open.Enqueue(to);
+				}
+			}
+		}
+		return steps;
+	}
+}
+
 [HarmonyPatch(typeof(NMapScreen), "_Input")]
 internal static class ScrollUnderLegend
 {

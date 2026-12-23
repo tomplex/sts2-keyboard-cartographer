@@ -24,6 +24,8 @@ The map scrolls to follow the quill. The ink is the game's own, so it saves with
 
 **Highlighting a node type that stays put.** The number keys 1-6 toggle a highlight for each node type, in the legend's order, and enlarge its legend glyph the way focusing it does. It stays on while you scroll or draw, until you press the same key again or close the map.
 
+**The route with the most of a node type.** While a node type is highlighted, from the legend or a number key, the route ahead that passes through the most of them is lit too. Where routes tie, all of them are lit, and you can take either way at a lit fork without losing any. The light stops at the last node of that type, since any way on from there is as good. It follows the paths drawn on the map, so it doesn't count on Winged Boots.
+
 **Keys for the map's buttons.** While the map is open:
 
 | Key | What happens |
